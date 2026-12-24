@@ -1,21 +1,28 @@
 ---
 description: TypeScript code patterns and anti-patterns with concrete examples
-globs: "**/*.ts,**/*.tsx"
+globs: "**/*.ts,**/*.tsx,**/*.vue,**/*.svelte"
 alwaysApply: false
 ---
 
 # TypeScript Patterns
 
 ## Function Signatures
-- Explicit return types on all exported functions.
-- For expected failures, prefer a `Result` type over thrown exceptions:
+
+- Declare explicit return types on all exported functions. Where the framework supplies a function type, annotate the constant with it; `satisfies` alone does not declare a return type:
+  - React: `export function TaskList({ tasks }: Props): React.JSX.Element`
+  - Vue: `export function useTasks(): { tasks: Ref<ReadonlyArray<Task>> }`
+  - Angular: `export const authGuard: CanActivateFn = (route) => ...`
+  - Svelte: `export const load: PageServerLoad = async ({ params }) => ...`
+- Return a `Result` for expected failures instead of throwing:
+
 ```typescript
 type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
 ```
 
-## Type Narrowing (never use `as`)
+## Type Narrowing (never `as`)
+
 ```typescript
-// BAD — runtime crash waiting to happen
+// BAD — unchecked cast
 const user = data as User;
 
 // GOOD — validated at the boundary
@@ -23,97 +30,67 @@ const user = UserSchema.parse(data);
 
 // GOOD — type predicate for domain logic
 function isUser(value: unknown): value is User {
-  return typeof value === 'object' && value !== null && 'id' in value;
-}
-```
-
-## Discriminated Unions over Boolean Flags
-```typescript
-// BAD — ambiguous states, easy to mishandle
-type Request = { isLoading: boolean; isError: boolean; data?: Data; error?: Error };
-
-// GOOD — each state is explicit and exhaustively checkable
-type Request =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'success'; data: Data }
-  | { status: 'error'; error: AppError };
-```
-
-## Immutable Parameters
-```typescript
-// BAD — mutates caller's data
-function process(items: string[]) {
-  items.push('new');
-}
-
-// GOOD — returns new data, input is readonly
-function process(items: ReadonlyArray<string>): string[] {
-  return [...items, 'new'];
+  return typeof value === "object" && value !== null && "id" in value;
 }
 ```
 
 ## Async Error Handling
-```typescript
-// BAD — swallowed error, untyped catch
-try { await fetchData(); } catch (e) {}
 
-// GOOD — logged, re-thrown with cause chain
+```typescript
+// BAD — swallowed error
+try {
+  await fetchData();
+} catch (e) {}
+
+// GOOD — logged, rethrown with cause chain
 try {
   await fetchData();
 } catch (error) {
-  logger.error('Data fetch failed', { error });
-  throw new AppError('Data fetch failed', { cause: error });
+  logger.error("Data fetch failed", { error });
+  throw new AppError("Data fetch failed", { cause: error });
 }
 ```
 
 ## Imports (NodeNext)
-- With `module: "NodeNext"`, ESM imports **must** include `.js` extensions — even for `.ts` source files. The TS docs state this is the only correct approach for Node.js:
-```typescript
-// BAD — will crash at runtime under NodeNext ESM
-import { helper } from './utils';
 
-// GOOD — required by Node.js module resolution
-import { helper } from './utils.js';
+- With `module: "NodeNext"`, relative imports must use `.js` extensions, even from `.ts` files:
 
-// GOOD — JSON imports require the `with` attribute
-import config from './config.json' with { type: 'json' };
-```
-- Ensure `package.json` has `"type": "module"` for ESM projects.
-- Use `import type` for type-only imports (enforced by `verbatimModuleSyntax`):
 ```typescript
-import type { User } from './types.js';
+import { helper } from "./utils.js"; // not "./utils"
+import type { User } from "./types.js"; // type-only imports use `import type`
+import config from "./config.json" with { type: "json" };
 ```
 
-## Module Boundaries
-- Validate all external data at entry points using Zod.
-- Co-locate schema with its inferred type — never hand-duplicate:
-```typescript
-import { z } from 'zod';
+## Boundaries and Environment
 
+- Define each Zod schema once and derive its type; never hand-write a duplicate type:
+
+```typescript
 const UserSchema = z.object({
   id: z.string().uuid(),
   email: z.string().email(),
-  role: z.enum(['admin', 'user']),
+  role: z.enum(["admin", "user"]),
 });
 type User = z.infer<typeof UserSchema>;
 ```
 
-## Environment Variables
-- Validate at startup, not scattered through code. Use Zod or `@t3-oss/env-core`:
-```typescript
-import { z } from 'zod';
+- Parse `process.env` once at startup into a typed `env` object; never read `process.env` elsewhere:
 
+```typescript
 const EnvSchema = z.object({
   DATABASE_URL: z.string().url(),
   PORT: z.coerce.number().default(3000),
-  NODE_ENV: z.enum(['development', 'production', 'test']),
+  NODE_ENV: z.enum(["development", "production", "test"]),
 });
 export const env = EnvSchema.parse(process.env);
 ```
 
-## Naming Conventions
-- Files: `kebab-case.ts` (e.g. `user-service.ts`).
-- Types/Classes: `PascalCase`. Schemas: `PascalCaseSchema` (e.g. `UserSchema`).
-- Functions/variables: `camelCase`. Constants: `UPPER_SNAKE_CASE`.
-- Boolean variables: prefix with `is`, `has`, `should` (e.g. `isActive`).
+## Naming
+
+- Name every file in kebab-case, including components and their tests: `task-list.ts`, `task-list.test.ts`; React `task-list.tsx`; Vue `task-list.vue`; Angular `task-list.ts`, `task-list.html`, `task-list.spec.ts`; Svelte `task-list.svelte`. Component identifiers stay PascalCase in code (`export function TaskList`). Framework-reserved names are exempt: Next.js `page.tsx` and `_app.tsx`, SvelteKit `+page.svelte`, route segments such as `[id].vue`.
+- Name Zod schemas in `PascalCaseSchema`.
+- Prefix every boolean you name with `is`, `has` or `should`: variables, component state, props and inputs, parameters, option fields, and flags for a request in progress. Names fixed by the framework or the DOM (`disabled`, `checked`, SvelteKit's `ssr`) are exempt.
+  - React: `const [isSubmitting, setIsSubmitting] = useState(false)`; props `{ isDisabled: boolean }`
+  - Vue: `const isSubmitting = ref(false)`; `defineProps<{ isDisabled: boolean }>()`
+  - Angular: `readonly isSubmitting = signal(false)`; `readonly isDisabled = input(false)`
+  - Svelte: `let isSubmitting = $state(false)`; `let { isDisabled }: { isDisabled: boolean } = $props()`
